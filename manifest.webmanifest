@@ -1,0 +1,10 @@
+{
+  "name": "VoiceClone Studio",
+  "short_name": "VoiceClone",
+  "description": "Make songs in your own voice for birthdays, weddings and more.",
+  "start_url": "./#/",
+  "display": "standalone",
+  "background_color": "#0e0b14",
+  "theme_color": "#0e0b14",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
