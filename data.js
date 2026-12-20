@@ -145,7 +145,11 @@
       },
       async approve(followerId) { must(await sb.from("follows").update({ approved: true }).eq("follower_id", followerId).eq("following_id", me.id)); },
       async decline(followerId) { must(await sb.from("follows").delete().eq("follower_id", followerId).eq("following_id", me.id)); },
-      async updateProfile(fields) { must(await sb.from("profiles").update(fields).eq("id", me.id)); await loadMe(); },
+      async updateProfile(fields) {
+        const { error } = await sb.from("profiles").update(fields).eq("id", me.id);
+        if (error) throw new Error(/tip_url/.test(error.message) ? "That tip link isn't allowed. Use your Ko-fi, Buy Me a Coffee, PayPal.me, Patreon, Liberapay or GitHub Sponsors page." : error.message);
+        await loadMe();
+      },
       async usage() { return must(await sb.rpc("my_usage")); },
 
       async voices() { return must(await sb.from("voices").select("*").order("created_at", { ascending: false })); },
@@ -194,7 +198,7 @@
       async markAllRead() { must(await sb.rpc("mark_notifications_read")); },
       watchNotifications(cb) {
         if (!me) return () => {};
-        const ch = sb.channel(`notif-${me.id}`)
+        const ch = sb.channel(`notif-${me.id}-${Math.random().toString(36).slice(2, 10)}`)
           .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${me.id}` },
             (p) => cb(p.new)).subscribe();
         return () => sb.removeChannel(ch);
@@ -210,7 +214,7 @@
       async createSong(payload) { return (await api("create_song", payload)).job_id; },
       async job(id) { return must(await sb.from("jobs").select("*").eq("id", id).maybeSingle()); },
       watchJob(id, cb) {
-        const ch = sb.channel(`job-${id}`)
+        const ch = sb.channel(`job-${id}-${Math.random().toString(36).slice(2, 10)}`)
           .on("postgres_changes", { event: "UPDATE", schema: "public", table: "jobs", filter: `id=eq.${id}` },
             (p) => cb(p.new)).subscribe();
         const t = setInterval(async () => { const j = await this.job(id); if (j) cb(j); }, 5000); // backup polling
@@ -232,11 +236,15 @@
         const comIds = reps.filter((r) => r.target_type === "comment").map((r) => r.target_id);
         const songs = songIds.length ? must(await sb.from("songs").select("id,title,lyrics,user_id,video_path,audio_path").in("id", songIds)) : [];
         const coms = comIds.length ? must(await sb.from("comments").select("id,body,user_id").in("id", comIds)) : [];
-        const byId = Object.fromEntries([...songs, ...coms].map((x) => [x.id, x]));
+        const userIds = reps.filter((r) => r.target_type === "user").map((r) => r.target_id);
+        const users = userIds.length ? must(await sb.from("profiles").select("id,username,display_name").in("id", userIds)) : [];
+        const byId = Object.fromEntries([...songs, ...coms, ...users].map((x) => [x.id, x]));
         return reps.map((r) => ({ ...r, target: byId[r.target_id] || null }));
       },
       async adminResolve(id, action) { must(await sb.rpc("admin_resolve", { p_report: id, p_action: action })); },
       async deleteAccount() { await api("delete_account", {}); await sb.auth.signOut(); me = null; },
+      async creatorTip(userId) { return must(await sb.rpc("creator_tip", { p_user: userId })) || null; },
+      async myTips() { return must(await sb.rpc("my_tips")); },
     };
   }
 
@@ -351,6 +359,13 @@
       async followRequests() { return []; },
       async approve() {}, async decline() {},
       async updateProfile(fields) { Object.assign(me, fields); },
+      async creatorTip(userId) {
+        if (blocks.includes(userId)) return null;
+        if (userId === "u-ayesha") return { url: "https://ko-fi.com/ayesha_sings", site: "Ko-fi" };
+        if (me && userId === me.id && me.tip_url) return { url: me.tip_url, site: "Ko-fi" };
+        return null;
+      },
+      async myTips() { return { tip_url: me?.tip_url || null, can_add: true, blocked: false, is_minor: false, live: !!me?.tip_url }; },
       async usage() {
         return { is_pro: pro, paid: pro, used, limit: pro ? 60 : 5, max_seconds: pro ? 180 : 60, is_admin: true,
           trainings_left: 3, subscription: pro ? { status: "active", provider: "paddle", cancel_at_period_end: false,
@@ -423,7 +438,8 @@
       async unblock(userId) { blocks = blocks.filter((b) => b !== userId); },
       async adminReports() {
         return reports.filter((r) => r.status === "open").map((r) => ({ ...r,
-          target: r.target_type === "song" ? songs.find((s) => s.id === r.target_id) : comments.find((c) => c.id === r.target_id) }));
+          target: r.target_type === "song" ? songs.find((s) => s.id === r.target_id)
+            : r.target_type === "user" ? profiles.find((p) => p.id === r.target_id) : comments.find((c) => c.id === r.target_id) }));
       },
       async adminResolve(id, action) {
         const r = reports.find((x) => x.id === id); r.status = action === "hide" ? "actioned" : "dismissed";
